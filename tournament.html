@@ -1,0 +1,1617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bachuutourna - Free Fire LIGA V2</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom font and scrollbar styling */
+        :root {
+            font-family: 'Inter', sans-serif;
+        }
+        body {
+            background-color: #0c0d10; /* Near Black */
+            color: #f3f4f6;
+        }
+        /* Custom Scrollbar for better UX */
+        .scrollable-content {
+            height: calc(100vh - 64px - 80px); 
+            overflow-y: auto;
+            scrollbar-width: thin; /* Firefox */
+            scrollbar-color: #ef4444 #1f2937; /* Red thumb, dark track */
+        }
+        .scrollable-content::-webkit-scrollbar {
+            width: 8px; 
+        }
+        .scrollable-content::-webkit-scrollbar-track {
+            background: #1f2937; /* Dark track */
+        }
+        .scrollable-content::-webkit-scrollbar-thumb {
+            background-color: #ef4444; /* Red thumb */
+            border-radius: 20px;
+            border: 2px solid #0c0d10;
+        }
+        
+        /* Main container shadow and background */
+        .main-container {
+            max-width: 600px;
+            margin: 0 auto;
+            min-height: 10vh;
+            background-color: #1a1a1f; /* Dark card background */
+            box-shadow: 0 0 40px rgba(0, 0, 0, 0.9);
+            min-height: 100vh;
+        }
+        
+        /* Input Styling - Aggressive, dark aesthetic */
+        .app-input {
+            background-color: #0c0d10;
+            border: 2px solid #374151;
+            color: #f3f4f6;
+            transition: all 0.2s;
+            box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
+        }
+        .app-input:focus {
+             border-color: #ef4444; /* Red focus */
+             outline: none;
+             box-shadow: 0 0 5px rgba(239, 68, 68, 0.5);
+        }
+        
+        /* Action Button Style - Primary Red */
+        .action-btn {
+            @apply bg-red-600 hover:bg-red-700 text-white font-extrabold py-3 rounded-xl transition duration-300 shadow-xl shadow-red-500/40 uppercase tracking-widest;
+        }
+
+        /* Secondary Button Style - Green/Blue */
+        .secondary-btn {
+            @apply bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg transition duration-200 shadow-md shadow-green-500/20;
+        }
+        
+        /* Toggle Switch Styling */
+        .toggle-switch {
+            @apply relative inline-block w-12 h-6 rounded-full transition duration-200 ease-in-out;
+        }
+        .toggle-switch input:checked + .slider {
+            @apply bg-red-600;
+        }
+        .toggle-switch input:checked + .slider:before {
+            transform: translateX(24px);
+        }
+        .slider {
+            @apply absolute cursor-pointer top-0 left-0 right-0 bottom-0 bg-gray-700 rounded-full transition duration-200 ease-in-out;
+        }
+        .slider:before {
+            @apply absolute content-[''] h-4 w-4 left-1 bottom-1 bg-white rounded-full transition duration-200 ease-in-out;
+        }
+
+    </style>
+    <!-- Load Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        // NOTE: Added query, orderBy, limit imports for Live Chat functionality
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, onSnapshot, collection, serverTimestamp, arrayUnion, arrayRemove, query, orderBy, limit } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Global Firebase variables
+        let app;
+        let db; // Will be null if connection fails or config is missing (DEMO MODE)
+        let auth;
+        let userId = 'loading...';
+        let appId = 'default-app-id'; 
+        
+        // Global App State
+        let currentView = 'loading'; 
+        let tournaments = [];
+        let transactions = [];
+        let chatMessages = []; // New state for chat messages
+        let userProfile = { username: null, points: 0, total_deposited: 0, total_withdrawn: 0, created_tournaments: [] };
+        let isAuthReady = false;
+        let isAdmin = false; 
+        let adminUserStats = {}; 
+
+        // --- Constants ---
+        const ESEWA_DEPOSIT_ID = '9768343152'; 
+        const ADMIN_PASSWORD = 'ambuu';
+        const MESSENGER_ID = 'bachuutourna';
+
+        // --- Gemini API Setup ---
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+
+        // --- Utility Functions ---
+
+        // Utility for exponential backoff (for API calls)
+        async function retryFetch(url, options, maxRetries = 5) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.status === 429 && i < maxRetries - 1) {
+                        // Rate limit hit, wait with exponential backoff
+                        const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue;
+                    }
+                    if (!response.ok) {
+                        const errorBody = await response.json().catch(() => ({}));
+                        console.error("API Error Response:", errorBody);
+                        throw new Error(`HTTP error! status: ${response.status}`);
+                    }
+                    return response;
+                } catch (error) {
+                    console.error(`Attempt ${i + 1} failed:`, error);
+                    if (i === maxRetries - 1) throw error;
+                }
+            }
+        }
+
+        // Function to convert file to Base64 (for small image proof upload)
+        const fileToBase64 = (file) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = error => reject(error);
+            });
+        };
+
+        const generateTransactionId = () => {
+            return 'TX-' + Math.random().toString(36).substring(2, 9).toUpperCase();
+        }
+
+        // Custom error/success reporting (since alert/confirm are disallowed)
+        const showMessage = (type, message) => {
+            console.log(`[${type.toUpperCase()}] ${message}`);
+            const msgEl = document.getElementById('app-message');
+            if (msgEl) {
+                msgEl.textContent = message;
+                msgEl.className = `fixed top-0 left-1/2 -translate-x-1/2 p-3 z-50 rounded-b-lg shadow-2xl transition-all duration-300 ${type === 'success' ? 'bg-green-600' : 'bg-red-600'} text-white font-semibold`;
+                setTimeout(() => {
+                    msgEl.className = 'hidden';
+                }, 4000);
+            }
+        };
+        
+        // Custom persistent error message for Firebase failure
+        const showPersistentError = (message) => {
+            const errorBanner = document.getElementById('firebase-error-banner');
+            if (errorBanner) {
+                errorBanner.textContent = message;
+                errorBanner.classList.remove('hidden');
+            }
+        };
+
+
+        // --- Firebase Initialization and Auth (Streamlined for Automatic Connection) ---
+        const initializeFirebase = async () => {
+            try {
+                const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+                const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+                appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+                if (!firebaseConfig) {
+                    throw new Error("Firebase configuration is missing from the environment.");
+                }
+
+                // 1. Initialize App and Services
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                // 2. Handle Authentication
+                await new Promise((resolve) => {
+                    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            userId = user.uid;
+                        } else {
+                            if (initialAuthToken) {
+                                try {
+                                    await signInWithCustomToken(auth, initialAuthToken);
+                                    userId = auth.currentUser.uid;
+                                } catch (e) {
+                                    await signInAnonymously(auth);
+                                    userId = auth.currentUser.uid;
+                                }
+                            } else {
+                                await signInAnonymously(auth);
+                                userId = auth.currentUser.uid;
+                            }
+                        }
+                        isAuthReady = true;
+                        unsubscribe(); 
+                        resolve();
+                    });
+                });
+                
+                // 3. Start Data Listeners only if DB is successfully initialized
+                startDataListeners();
+                
+            } catch (error) {
+                db = null; 
+                showPersistentError('🔴 WARNING: Database connection failed. Running in DEMO MODE (Data will NOT save or load).');
+                
+            } finally {
+                 if (!db) {
+                    userId = 'demo-user-' + Math.random().toString(36).substring(2, 6);
+                } else {
+                    userId = auth.currentUser?.uid || userId;
+                }
+                
+                isAuthReady = true;
+                
+                 if (currentView === 'loading' && !userProfile.username) {
+                    currentView = 'register_username';
+                } else if (currentView === 'loading') {
+                    currentView = 'home';
+                }
+                renderApp();
+            }
+        };
+
+        // --- Data Listener ---
+        const startDataListeners = () => {
+            if (!db || !isAuthReady) return; 
+
+            // 1. Tournaments (Public Data)
+            const tournamentsColRef = collection(db, `artifacts/${appId}/public/data/tournaments`);
+            onSnapshot(tournamentsColRef, (snapshot) => {
+                tournaments = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                renderApp(); 
+            }, (error) => {
+                console.error("Error listening to tournaments data:", error);
+            });
+
+            // 2. User Profile/Stats (Private Data)
+            const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+            onSnapshot(userDocRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    userProfile = { ...userProfile, ...docSnap.data() };
+                } else {
+                    // Initialize profile if it doesn't exist
+                    setDoc(userDocRef, { username: null, points: 0, total_deposited: 0, total_withdrawn: 0, created_tournaments: [] }, { merge: true }).catch(console.error);
+                }
+                
+                if (currentView === 'loading' || (currentView !== 'admin' && !userProfile.username)) {
+                    if (!userProfile.username) {
+                        currentView = 'register_username';
+                    } else {
+                        currentView = 'home';
+                    }
+                }
+                renderApp();
+            }, (error) => {
+                console.error("Error listening to user stats:", error);
+            });
+
+            // 3. Transactions (Public Data for Admin Review)
+            const transactionsColRef = collection(db, `artifacts/${appId}/public/data/transactions`);
+            onSnapshot(transactionsColRef, (snapshot) => {
+                transactions = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                if (currentView === 'admin' && isAdmin) {
+                    fetchAdminData();
+                }
+                renderApp(); 
+            }, (error) => {
+                console.error("Error listening to transactions data:", error);
+            });
+            
+            // 4. Chat Messages (Public Data - Last 50 messages)
+            const chatColRef = collection(db, `artifacts/${appId}/public/data/chat_messages`);
+            // Query to get the last 50 messages, ordered by creation time
+            const q = query(chatColRef, orderBy('createdAt', 'desc'), limit(50));
+            onSnapshot(q, (snapshot) => {
+                // Reverse the array so the oldest message is at the top (standard chat view)
+                chatMessages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).reverse();
+                renderApp(); 
+                
+                // Scroll to bottom of chat when messages update and we are on the chat view
+                if (currentView === 'live_chat') {
+                    setTimeout(() => {
+                        const chatBox = document.getElementById('chat-messages-box');
+                        if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+                    }, 100); 
+                }
+            }, (error) => {
+                console.error("Error listening to chat messages:", error);
+            });
+        };
+        
+        // --- Gemini LLM Function ---
+        window.generateTournamentDetails = async (form) => {
+            const generatorButton = document.getElementById('generate-btn');
+            const nameInput = document.getElementById('tName');
+            const descriptionInput = document.getElementById('tDescription');
+            
+            const mode = form.tMode.value;
+            const size = form.tSize.value;
+            const headshotMode = form.tHeadshot.checked ? 'Headshot Only' : 'Regular Damage';
+            const characterSkills = form.tCharacterSkills.checked ? 'Skills ON' : 'Skills OFF';
+            const gunAttributes = form.tGunAttributes.checked ? 'Gun Attributes ON' : 'Gun Attributes OFF';
+            
+            generatorButton.disabled = true;
+            generatorButton.textContent = 'GENERATING... PLEASE WAIT';
+            
+            const systemPrompt = "You are a top-tier Free Fire eSports event promoter. Your task is to generate a highly attractive, competitive tournament title and a 3-paragraph marketing description to attract players. The description must be engaging, use eSports jargon, and hype up the event. Provide the output in a single JSON object.";
+            const userQuery = `Generate a title and a 3-paragraph description for a new Free Fire tournament with the following setup: Mode: ${mode}, Format: ${size}, Rules: ${headshotMode}, ${characterSkills}, ${gunAttributes}.`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            "title": { "type": "STRING", "description": "A catchy, competitive title for the tournament." },
+                            "description": { "type": "STRING", "description": "A compelling 3-paragraph marketing description for the event." }
+                        },
+                        "propertyOrdering": ["title", "description"]
+                    }
+                }
+            };
+
+            try {
+                const response = await retryFetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+
+                if (jsonText) {
+                    const parsedJson = JSON.parse(jsonText);
+                    
+                    nameInput.value = parsedJson.title || '';
+                    descriptionInput.value = parsedJson.description || 'Generated description not found.';
+
+                    showMessage('success', '✨ Details generated successfully!');
+                } else {
+                    showMessage('error', '✨ Generation failed: Could not parse LLM response.');
+                }
+
+            } catch (e) {
+                console.error("Gemini API Call Failed:", e);
+                showMessage('error', '✨ Failed to connect to the generator. Try again later.');
+            } finally {
+                generatorButton.disabled = false;
+                generatorButton.textContent = '✨ GENERATE TOURNAMENT DETAILS';
+            }
+        };
+
+        // --- Core Application Functions ---
+
+        window.setView = (view) => {
+            if (!userProfile.username && view !== 'register_username' && view !== 'loading' && view !== 'admin') {
+                currentView = 'register_username';
+                renderApp();
+                return;
+            }
+
+            if (view === 'admin' && !isAdmin) {
+                const password = prompt("Enter Admin Password:"); 
+                if (password === ADMIN_PASSWORD) {
+                    isAdmin = true;
+                    currentView = view;
+                    fetchAdminData(); 
+                } else {
+                    showMessage('error', "Incorrect Admin Password. Access Denied.");
+                    currentView = userProfile.username ? 'home' : 'register_username'; 
+                    isAdmin = false;
+                }
+            } else {
+                currentView = view;
+                if (view === 'admin' && isAdmin) {
+                    fetchAdminData();
+                }
+                if (view === 'player_stats') { // New check to load stats for the leaderboard
+                     fetchAdminData(); 
+                }
+            }
+            renderApp();
+        };
+
+        // --- Username Registration ---
+        window.handleUsernameRegistration = async (form) => {
+            if (!isAuthReady) return showMessage('error', 'Please wait for the user session to load.');
+            
+            const username = form.usernameInput.value.trim();
+            if (username.length < 3) return showMessage('error', "Username must be at least 3 characters long.");
+            
+            if (!db) {
+                userProfile.username = username; // Update local state
+                currentView = 'home'; 
+                showMessage('error', `🔴 DEMO MODE: Welcome, ${username}! Data will NOT save.`);
+                renderApp();
+                return;
+            }
+
+            try {
+                const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+                await updateDoc(userDocRef, {
+                    username: username
+                });
+                
+                userProfile.username = username; 
+                currentView = 'home'; 
+                showMessage('success', `Welcome, ${username}! Registration complete.`);
+                renderApp();
+
+            } catch (e) {
+                console.error("Error setting username:", e);
+                showMessage('error', "Failed to set username.");
+            }
+        };
+
+        // --- Admin/Stats Data Fetching (Reusable) ---
+        const fetchAdminData = async () => {
+            if (!db) return; // Cannot fetch in DEMO mode
+            
+            // Collect all unique user IDs from transactions and tournaments
+            const usersToFetch = new Set(transactions.map(t => t.userId));
+            tournaments.forEach(t => usersToFetch.add(t.creatorId));
+            usersToFetch.delete('loading...');
+
+            const allUsers = {};
+            for (const uId of usersToFetch) {
+                const userDocRef = doc(db, `artifacts/${appId}/users/${uId}/data/user_stats`);
+                const docSnap = await getDoc(userDocRef);
+                if (docSnap.exists()) {
+                    allUsers[uId] = { id: uId, ...docSnap.data() };
+                } else {
+                    allUsers[uId] = { id: uId, username: 'N/A', points: 0, total_deposited: 0, total_withdrawn: 0 };
+                }
+            }
+            
+            adminUserStats = allUsers;
+            renderApp();
+        };
+
+        // --- Deposit Handler ---
+        window.handleDeposit = async (form) => {
+            if (!isAuthReady) return showMessage('error', 'Please wait for the user session to load.');
+            
+            if (!db) {
+                form.reset();
+                return showMessage('error', '🔴 DEMO MODE: Deposit requests cannot be submitted. No database connection.');
+            }
+            
+            const amount = parseInt(form.depositAmount.value);
+            const proofFile = form.depositScreenshot.files[0];
+
+            if (!proofFile) return showMessage('error', "Please upload the payment screenshot.");
+            if (amount < 10) return showMessage('error', "Minimum deposit amount is 10 NPR.");
+            // 500KB limit
+            if (proofFile.size > 1024 * 500) return showMessage('error', "Screenshot must be less than 500KB."); 
+
+            try {
+                const proofBase64 = await fileToBase64(proofFile);
+                const txId = generateTransactionId();
+                const transactionsColRef = collection(db, `artifacts/${appId}/public/data/transactions`);
+
+                await addDoc(transactionsColRef, {
+                    txId: txId,
+                    type: 'deposit',
+                    userId: userId,
+                    username: userProfile.username, 
+                    amount: amount,
+                    esewaId: ESEWA_DEPOSIT_ID, 
+                    proof: proofBase64.split(',')[1], // Store only base64 data, exclude mime type prefix
+                    status: 'Pending',
+                    createdAt: serverTimestamp()
+                });
+
+                form.reset();
+                showMessage('success', `Deposit Request Submitted! TX ID: ${txId}. Pending admin approval.`);
+            } catch (e) {
+                console.error("Error submitting deposit:", e);
+                showMessage('error', "Failed to submit deposit. Check console.");
+            }
+        };
+
+        // --- Withdrawal Handler ---
+        window.handleWithdrawal = async (form) => {
+            if (!isAuthReady) return showMessage('error', 'Please wait for the user session to load.');
+
+            if (!db) {
+                form.reset();
+                return showMessage('error', '🔴 DEMO MODE: Withdrawal requests cannot be submitted. No database connection.');
+            }
+            
+            const amount = parseInt(form.withdrawAmount.value);
+            const esewaId = form.esewaId.value;
+
+            if (amount < 100) return showMessage('error', 'Minimum withdrawal amount is 100 NPR.');
+            if (amount > userProfile.points) return showMessage('error', `Insufficient Points. You only have ${userProfile.points} points.`);
+            
+            try {
+                const txId = generateTransactionId();
+                const transactionsColRef = collection(db, `artifacts/${appId}/public/data/transactions`);
+
+                // 1. Create a pending withdrawal transaction
+                await addDoc(transactionsColRef, {
+                    txId: txId,
+                    type: 'withdrawal',
+                    userId: userId,
+                    username: userProfile.username, 
+                    amount: amount,
+                    esewaId: esewaId,
+                    status: 'Pending',
+                    createdAt: serverTimestamp()
+                });
+
+                // 2. Temporarily deduct points
+                const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+                await updateDoc(userDocRef, {
+                    points: userProfile.points - amount
+                });
+                
+                form.reset();
+                showMessage('success', `Withdrawal Requested! ${amount} points deducted and pending approval.`);
+            } catch (e) {
+                console.error("Error submitting withdrawal:", e);
+                showMessage('error', "Failed to submit withdrawal. Check console.");
+            }
+        };
+
+        // --- Tournament Creation Handler ---
+        window.createTournament = async (form) => {
+            if (!isAuthReady) return showMessage('error', 'Please wait for the user session to load.');
+            
+            if (!db) {
+                form.reset();
+                return showMessage('error', '🔴 DEMO MODE: Tournament creation is disabled. No database connection.');
+            }
+            
+            const name = form.tName.value;
+            const description = form.tDescription.value;
+            const entryFee = parseInt(form.tEntryFee.value);
+            const prizePool = parseInt(form.tPrizePool.value);
+            const mode = form.tMode.value;
+            const size = form.tSize.value;
+            const headshotMode = form.tHeadshot.checked;
+            const characterSkills = form.tCharacterSkills.checked;
+            const gunAttributes = form.tGunAttributes.checked;
+            const minParticipants = parseInt(form.tMinParticipants.value);
+
+            if (userProfile.points < entryFee) return showMessage('error', `You need ${entryFee} points to start this tournament.`);
+
+            const confirmation = prompt(`Confirm Tournament Creation: "${name}" (${mode} - ${size})? This will deduct ${entryFee} points. Type 'YES' to proceed:`);
+            if (confirmation !== 'YES') return showMessage('error', 'Tournament creation cancelled.');
+
+
+            try {
+                const tournamentsColRef = collection(db, `artifacts/${appId}/public/data/tournaments`);
+                
+                // 1. Create the tournament document
+                const newDoc = await addDoc(tournamentsColRef, {
+                    name,
+                    description,
+                    entryFee,
+                    prizePool,
+                    mode,
+                    size,
+                    settings: {
+                        headshotMode,
+                        characterSkills,
+                        gunAttributes
+                    },
+                    creatorId: userId,
+                    creatorUsername: userProfile.username,
+                    status: 'Open for Registration',
+                    createdAt: serverTimestamp(),
+                    participants: 1, 
+                    minParticipants: minParticipants,
+                    schedule: 'TBD by Creator',
+                    room: { id: '', pass: '' },
+                    joiners: [{ userId: userId, username: userProfile.username, status: 'joined' }]
+                });
+
+                // 2. Deduct entry fee from creator's points
+                const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+                await updateDoc(userDocRef, {
+                    points: userProfile.points - entryFee,
+                    created_tournaments: arrayUnion(newDoc.id)
+                });
+
+                form.reset();
+                showMessage('success', `Tournament "${name}" created successfully! Points deducted.`);
+                setView('my_tournaments');
+            } catch (e) {
+                console.error("Error creating tournament:", e);
+                showMessage('error', "Failed to create tournament. Check console.");
+            }
+        };
+
+        // --- Tournament Join Handler ---
+        window.joinTournament = async (tournamentId, entryFee) => {
+            if (!isAuthReady) return showMessage('error', 'Please wait for the user session to load.');
+            
+            if (!db) {
+                return showMessage('error', '🔴 DEMO MODE: Cannot join tournaments. No database connection.');
+            }
+            
+            const tournament = tournaments.find(t => t.id === tournamentId);
+            if (!tournament || tournament.status !== 'Open for Registration') return showMessage('error', 'Tournament is not open for registration.');
+            if (tournament.joiners.some(j => j.userId === userId)) return showMessage('error', 'You have already joined this tournament.');
+            if (userProfile.points < entryFee) return showMessage('error', `You need ${entryFee} points to join, but you only have ${userProfile.points} points.`);
+            
+            const confirmation = prompt(`Confirm join: ${tournament.name}? Cost: ${entryFee} Points. Type 'YES' to confirm:`);
+            
+            if (confirmation === 'YES') {
+                try {
+                    // 1. Deduct entry fee points
+                    const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+                    await updateDoc(userDocRef, {
+                        points: userProfile.points - entryFee
+                    });
+                    
+                    // 2. Update tournament participant count
+                    const docRef = doc(db, `artifacts/${appId}/public/data/tournaments`, tournamentId);
+                    await updateDoc(docRef, {
+                        participants: (tournament.participants || 0) + 1,
+                        joiners: arrayUnion({ userId: userId, username: userProfile.username, status: 'joined' })
+                    });
+
+                    showMessage('success', `Successfully joined ${tournament.name}! ${entryFee} points deducted.`);
+                } catch (e) {
+                    console.error("Error joining tournament:", e);
+                    showMessage('error', "Failed to join. Check console.");
+                }
+            } else {
+                 showMessage('error', "Join cancelled.");
+            }
+        };
+        
+        // --- Tournament Management (Creator) ---
+        window.updateTournamentRoom = async (tournamentId, form) => {
+            if (!db) {
+                return showMessage('error', '🔴 DEMO MODE: Cannot update tournament. No database connection.');
+            }
+            
+            const room_id = form.roomId.value;
+            const room_pass = form.roomPass.value;
+            const schedule = form.schedule.value;
+            
+            if (!room_id || !room_pass || !schedule) return showMessage('error', 'All room details and schedule are required.');
+
+            try {
+                const docRef = doc(db, `artifacts/${appId}/public/data/tournaments`, tournamentId);
+                await updateDoc(docRef, {
+                    room: { id: room_id, pass: room_pass },
+                    schedule: schedule,
+                    status: 'Scheduled'
+                });
+                showMessage('success', 'Room details updated and tournament scheduled!');
+            } catch (e) {
+                console.error("Error updating room:", e);
+                showMessage('error', 'Failed to update room details.');
+            }
+        };
+
+        // --- Result Management (Creator/Admin) ---
+        window.submitTournamentResult = async (tournamentId, form) => {
+            if (!db) {
+                return showMessage('error', '🔴 DEMO MODE: Cannot submit results. No database connection.');
+            }
+            
+            const isWinner = form.winnerStatus.value === 'win';
+            const fairPlay = form.fairPlay.checked;
+            
+            if (!fairPlay) return showMessage('error', 'You must confirm fair play to submit results.');
+
+            const confirmation = prompt(`Confirm Result Submission: Did you ${isWinner ? 'WIN' : 'LOSE'} fairly? This action is final. Type 'CONFIRM' to proceed:`);
+            if (confirmation !== 'CONFIRM') return showMessage('error', 'Result submission cancelled.');
+
+            try {
+                const docRef = doc(db, `artifacts/${appId}/public/data/tournaments`, tournamentId);
+                const tournament = tournaments.find(t => t.id === tournamentId);
+
+                // 1. Update tournament result status
+                await updateDoc(docRef, {
+                    status: 'Completed - Reviewing Results',
+                    results: {
+                        submittedBy: userProfile.username,
+                        winnerId: isWinner ? userId : null,
+                        fairPlayConfirmed: fairPlay,
+                        resultTime: serverTimestamp()
+                    }
+                });
+
+                // 2. Update joiner status
+                const updatedJoiners = tournament.joiners.map(j => {
+                    if (j.userId === userId) {
+                        return { ...j, status: isWinner ? 'Winner Claimed' : 'Loss Claimed', resultConfirmed: fairPlay };
+                    }
+                    return j;
+                });
+                await updateDoc(docRef, { joiners: updatedJoiners });
+                
+                showMessage('success', 'Result submitted! Waiting for admin review and prize distribution.');
+            } catch (e) {
+                console.error("Error submitting result:", e);
+                showMessage('error', 'Failed to submit result.');
+            }
+        };
+
+        // --- Admin Functions ---
+        window.approveDeposit = async (txId, userId, amount) => {
+            if (!isAdmin || !db) return;
+            
+            try {
+                const txDocRef = doc(db, `artifacts/${appId}/public/data/transactions`, txId);
+                await updateDoc(txDocRef, { status: 'Approved', approvedBy: auth.currentUser.uid, approvalTime: serverTimestamp() });
+
+                const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+                const userSnap = await getDoc(userDocRef);
+                const currentPoints = userSnap.exists() ? userSnap.data().points : 0;
+
+                await updateDoc(userDocRef, { 
+                    points: currentPoints + amount,
+                    total_deposited: (userSnap.exists() ? userSnap.data().total_deposited : 0) + amount
+                }, { merge: true });
+
+                showMessage('success', `Deposit ${txId} approved. ${amount} points added.`);
+                fetchAdminData(); 
+            } catch (e) {
+                console.error("Error approving deposit:", e);
+                showMessage('error', "Approval failed.");
+            }
+        };
+        
+        window.rejectDeposit = async (txId) => {
+            if (!isAdmin || !db) return;
+            
+            try {
+                const txDocRef = doc(db, `artifacts/${appId}/public/data/transactions`, txId);
+                await updateDoc(txDocRef, { status: 'Rejected', rejectedBy: auth.currentUser.uid, rejectionTime: serverTimestamp() });
+                showMessage('success', `Deposit ${txId} rejected.`);
+            } catch (e) {
+                console.error("Error rejecting deposit:", e);
+                showMessage('error', "Rejection failed.");
+            }
+        };
+
+        window.approveWithdrawal = async (txId, userId, amount) => {
+            if (!isAdmin || !db) return;
+            
+            try {
+                const txDocRef = doc(db, `artifacts/${appId}/public/data/transactions`, txId);
+                await updateDoc(txDocRef, { status: 'Approved', approvedBy: auth.currentUser.uid, approvalTime: serverTimestamp() });
+
+                const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+                const userSnap = await getDoc(userDocRef);
+                
+                await updateDoc(userDocRef, { 
+                    total_withdrawn: (userSnap.exists() ? userSnap.data().total_withdrawn : 0) + amount
+                }, { merge: true });
+
+                showMessage('success', `Withdrawal ${txId} approved and processed.`);
+                fetchAdminData();
+            } catch (e) {
+                console.error("Error approving withdrawal:", e);
+                showMessage('error', "Approval failed.");
+            }
+        };
+        
+        window.rejectWithdrawal = async (txId, userId, amount) => {
+            if (!isAdmin || !db) return;
+            
+            try {
+                const txDocRef = doc(db, `artifacts/${appId}/public/data/transactions`, txId);
+                await updateDoc(txDocRef, { status: 'Rejected', rejectedBy: auth.currentUser.uid, rejectionTime: serverTimestamp() });
+                
+                const userDocRef = doc(db, `artifacts/${appId}/users/${userId}/data/user_stats`);
+                const userSnap = await getDoc(userDocRef);
+                const currentPoints = userSnap.exists() ? userSnap.data().points : 0;
+                
+                await updateDoc(userDocRef, { 
+                    points: currentPoints + amount
+                });
+
+                showMessage('success', `Withdrawal ${txId} rejected. ${amount} points refunded.`);
+                fetchAdminData();
+            } catch (e) {
+                console.error("Error rejecting withdrawal:", e);
+                showMessage('error', "Rejection failed.");
+            }
+        };
+        
+        // --- Live Chat Function ---
+        window.sendChatMessage = async (form) => {
+            if (!isAuthReady || !userProfile.username) return showMessage('error', 'Please register a username first.');
+            if (!db) return showMessage('error', '🔴 DEMO MODE: Chat is disabled.');
+
+            const messageInput = form.messageInput;
+            const text = messageInput.value.trim();
+
+            if (text.length === 0) return;
+            if (text.length > 200) return showMessage('error', 'Message too long (max 200 chars).');
+
+            messageInput.value = ''; // Clear input immediately
+
+            try {
+                const chatColRef = collection(db, `artifacts/${appId}/public/data/chat_messages`);
+                await addDoc(chatColRef, {
+                    userId: userId,
+                    username: userProfile.username,
+                    text: text,
+                    createdAt: serverTimestamp()
+                });
+            } catch (e) {
+                console.error("Error sending message:", e);
+                showMessage('error', "Failed to send message.");
+                messageInput.value = text; // Restore if failed
+            }
+        };
+
+
+        // --- Helper Components ---
+
+        const getFeatureBadge = (label, isEnabled) => `
+            <div class="flex items-center space-x-1 text-xs font-medium px-2 py-0.5 rounded-full ${isEnabled ? 'bg-green-900 text-green-400' : 'bg-gray-700 text-gray-400'}">
+                <span>${label}</span>
+            </div>
+        `;
+
+        const getModeSizeOptions = (mode) => {
+            switch (mode) {
+                case 'Clash Squad':
+                    return `
+                        <option value="4v4">4v4 (Default)</option>
+                        <option value="2v2">2v2</option>
+                        <option value="1v1">1v1</option>
+                    `;
+                case 'Lone Wolf':
+                    return `
+                        <option value="1v1">1v1 (Default)</option>
+                        <option value="2v2">2v2</option>
+                    `;
+                case 'Classic Squad':
+                default:
+                    return `
+                        <option value="Squad">Squad (4 Player)</option>
+                        <option value="Duo">Duo (2 Player)</option>
+                        <option value="Solo">Solo (1 Player)</option>
+                    `;
+            }
+        };
+        
+        window.updateTournamentSizes = () => {
+            const mode = document.getElementById('tMode').value;
+            const sizeSelect = document.getElementById('tSize');
+            if (sizeSelect) {
+                sizeSelect.innerHTML = getModeSizeOptions(mode);
+                const minParticipantsInput = document.getElementById('tMinParticipants');
+                if (minParticipantsInput) {
+                    if (mode === 'Lone Wolf') {
+                         minParticipantsInput.value = sizeSelect.value === '1v1' ? 2 : 4;
+                    } else if (mode === 'Clash Squad') {
+                         minParticipantsInput.value = sizeSelect.value === '1v1' ? 2 : sizeSelect.value === '2v2' ? 4 : 8;
+                    } else {
+                        // Classic BR modes
+                        minParticipantsInput.value = sizeSelect.value === 'Solo' ? 12 : sizeSelect.value === 'Duo' ? 24 : 48;
+                    }
+                }
+            }
+        };
+        
+        const getTournamentCard = (t) => {
+            const isJoined = t.joiners?.some(j => j.userId === userId);
+            return `
+                <div class="bg-[#1a1a1f] p-5 rounded-2xl shadow-inner shadow-gray-800 border-l-4 border-red-600 hover:shadow-red-500/10 transition duration-300">
+                    <h4 class="text-2xl font-extrabold text-red-500 tracking-wider">${t.name}</h4>
+                    <p class="text-xs text-gray-400 mb-3 uppercase flex justify-between items-center">
+                        <span>Creator: ${t.creatorUsername || t.creatorId.substring(0, 8)}...</span>
+                        <span class="ml-3 font-semibold text-yellow-400 bg-gray-900 px-2 py-0.5 rounded-full">${t.mode || 'Classic Squad'} (${t.size || 'Squad'})</span>
+                    </p>
+                    
+                    <p class="text-sm text-gray-300 mb-4 whitespace-pre-wrap max-h-20 overflow-hidden text-ellipsis border-l-2 border-gray-700 pl-3">
+                         ${t.description ? t.description.substring(0, 120) + (t.description.length > 120 ? '...' : '') : 'No description provided.'}
+                    </p>
+                    
+                    <div class="grid grid-cols-3 gap-3 text-sm mb-4">
+                        <div class="bg-gray-800 p-2 rounded-lg text-center">
+                            <p class="text-xs text-gray-400 uppercase">Entry</p>
+                            <p class="font-bold text-white text-lg">${t.entryFee} Pts</p>
+                        </div>
+                        <div class="bg-gray-800 p-2 rounded-lg text-center col-span-2">
+                            <p class="text-xs text-gray-400 uppercase">Total Prize Pool</p>
+                            <p class="font-extrabold text-yellow-400 text-lg">${t.prizePool} NPR</p>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap gap-x-2 gap-y-1 mb-4">
+                        ${getFeatureBadge('Headshot Mode', t.settings?.headshotMode)}
+                        ${getFeatureBadge('Char. Skills', t.settings?.characterSkills)}
+                        ${getFeatureBadge('Gun Attrib.', t.settings?.gunAttributes)}
+                    </div>
+
+                    <div class="flex justify-between items-center pt-3 border-t border-gray-700">
+                        <span class="text-xs font-extrabold uppercase ${t.status === 'Open for Registration' ? 'text-green-400' : 'text-yellow-400'}">${t.status} | ${t.participants || 0} / ${t.minParticipants || '?' } Players</span>
+                        ${t.status === 'Open for Registration' && !isJoined ? `
+                            <button onclick="joinTournament('${t.id}', ${t.entryFee})"
+                                class="secondary-btn bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 text-sm rounded-full shadow-red-500/50">
+                                JOIN BATTLE
+                            </button>
+                        ` : isJoined ? `
+                            <span class="bg-gray-700 text-gray-300 py-2 px-4 text-sm rounded-full font-semibold">JOINED</span>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        };
+        
+        // --- View Rendering Logic ---
+
+        const getRegisterUsernameView = () => {
+            return `
+                <div class="p-6 space-y-8 text-center h-full flex flex-col justify-center items-center">
+                    <div class="bg-[#1a1a1f] p-8 rounded-2xl shadow-2xl border-t-4 border-red-500 w-full max-w-sm">
+                        <h2 class="text-3xl font-extrabold text-red-500 mb-2 tracking-wider">WELCOME, SOLDIER</h2>
+                        <p class="text-sm text-gray-400 mb-6">Enter your In-Game Name to join the LIGA.</p>
+                        
+                        <form onsubmit="event.preventDefault(); window.handleUsernameRegistration(event.target);" class="space-y-6">
+                            <input type="text" name="usernameInput" required minlength="3" placeholder="Enter Unique In-Game Username" class="w-full p-4 app-input rounded-xl text-center text-lg" autocomplete="off">
+                            <p class="text-xs text-gray-500">Your unique ID: ${userId.substring(0, 10)}...</p>
+                            <button type="submit" class="w-full action-btn">
+                                START BATTLEGROUND
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            `;
+        }
+
+        const getHomeView = () => {
+            const openTournaments = tournaments.filter(t => t.status === 'Open for Registration').sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+
+            if (!userProfile.username) return getRegisterUsernameView();
+
+            return `
+                <div class="p-5 space-y-6">
+                    <div class="text-center">
+                        <h2 class="text-4xl font-extrabold text-red-500 tracking-widest">BACHUU LIGA</h2>
+                        <p class="text-sm text-gray-400 mt-1 uppercase">Free Fire Tournaments - Play to Win</p>
+                    </div>
+
+                    <div class="bg-gray-800 p-4 rounded-xl flex justify-between items-center">
+                        <h3 class="text-xl font-bold text-white">OPEN MATCHES (${openTournaments.length})</h3>
+                        <button onclick="setView('create_t')" class="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 text-sm rounded-lg shadow-red-500/50">
+                            + HOST LIGA
+                        </button>
+                    </div>
+
+                    <!-- Open Tournaments List -->
+                    <div class="space-y-4">
+                        ${openTournaments.length > 0 ? openTournaments.map(getTournamentCard).join('') : '<div class="text-center py-10 bg-gray-900 rounded-xl text-gray-500 text-lg font-semibold">No active battlegrounds. Host the next one!</div>'}
+                    </div>
+                    
+                    <!-- Report Link -->
+                    <div class="text-center pt-4">
+                         <a href="https://m.me/${MESSENGER_ID}" target="_blank" class="text-sm font-semibold text-blue-400 hover:text-blue-500 underline flex items-center justify-center">
+                            <svg class="w-5 h-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 4v-4z"/></svg>
+                            Report or Support via Messenger: @${MESSENGER_ID}
+                        </a>
+                    </div>
+                </div>
+            `;
+        };
+        
+        const getCreateTournamentView = () => {
+             return `
+                <div class="p-5 space-y-6">
+                    <h3 class="text-3xl font-bold text-center text-red-500 mb-6 uppercase tracking-wider">Host New Tournament</h3>
+                    <div class="bg-[#1a1a1f] p-6 rounded-2xl shadow-2xl border-2 border-red-500/50">
+                        <h4 class="text-xl font-semibold mb-4 text-white">LIGA Configuration</h4>
+                        <form onsubmit="event.preventDefault(); window.createTournament(event.target);" class="space-y-4">
+                            
+                            <!-- Gemini LLM Feature Button -->
+                            <button type="button" id="generate-btn" onclick="window.generateTournamentDetails(event.target.form)" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg transition duration-200 shadow-lg shadow-blue-500/30 disabled:bg-gray-500 disabled:shadow-none">
+                                ✨ GENERATE TOURNAMENT DETAILS
+                            </button>
+
+                            <!-- Name & Description -->
+                            <div>
+                                <label for="tName" class="block text-sm font-medium text-gray-400">Tournament Name</label>
+                                <input type="text" id="tName" name="tName" required minlength="3" placeholder="e.g., Bachuu Apex Clash" class="w-full p-3 app-input rounded-lg">
+                            </div>
+                            <div>
+                                <label for="tDescription" class="block text-sm font-medium text-gray-400">Tournament Description (Marketing Hype)</label>
+                                <textarea id="tDescription" name="tDescription" rows="4" required placeholder="A compelling description attracts more players!" class="w-full p-3 app-input rounded-lg"></textarea>
+                            </div>
+
+                            <!-- Mode & Size -->
+                            <div class="grid grid-cols-2 gap-4">
+                                <div>
+                                    <label for="tMode" class="block text-sm font-medium text-gray-400">Game Mode</label>
+                                    <select id="tMode" name="tMode" required class="w-full p-3 app-input rounded-lg" onchange="window.updateTournamentSizes()">
+                                        <option value="Classic Squad">Classic Squad (BR)</option>
+                                        <option value="Clash Squad">Clash Squad (CS)</option>
+                                        <option value="Lone Wolf">Lone Wolf</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label for="tSize" class="block text-sm font-medium text-gray-400">Format / Team Size</label>
+                                    <select id="tSize" name="tSize" required class="w-full p-3 app-input rounded-lg" onchange="window.updateTournamentSizes()">
+                                        ${getModeSizeOptions('Classic Squad')}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Entry & Prize -->
+                            <div class="grid grid-cols-2 gap-4">
+                                <div>
+                                    <label for="tEntryFee" class="block text-sm font-medium text-gray-400">Entry Fee (Points)</label>
+                                    <input type="number" id="tEntryFee" name="tEntryFee" required min="10" value="50" class="w-full p-3 app-input rounded-lg">
+                                </div>
+                                <div>
+                                    <label for="tPrizePool" class="block text-sm font-medium text-gray-400">Prize Pool (NPR)</label>
+                                    <input type="number" id="tPrizePool" name="tPrizePool" required min="100" value="500" class="w-full p-3 app-input rounded-lg">
+                                </div>
+                            </div>
+                            
+                             <div>
+                                <label for="tMinParticipants" class="block text-sm font-medium text-gray-400">Min Players Required to Start</label>
+                                <input type="number" id="tMinParticipants" name="tMinParticipants" required min="2" value="12" class="w-full p-3 app-input rounded-lg">
+                            </div>
+
+                            <p class="text-xs text-yellow-400 text-center">Your Balance: ${userProfile.points} Pts</p>
+
+                            <!-- Settings Toggles -->
+                            <div class="pt-4 space-y-3 border-t border-gray-700">
+                                <h4 class="text-lg font-semibold text-white">Custom Room Settings</h4>
+
+                                <div class="flex items-center justify-between">
+                                    <label for="tHeadshot" class="text-sm text-gray-300">Headshot Only Mode</label>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="tHeadshot" name="tHeadshot">
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                                <div class="flex items-center justify-between">
+                                    <label for="tCharacterSkills" class="text-sm text-gray-300">Character Skills ON</label>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="tCharacterSkills" name="tCharacterSkills" checked>
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                                <div class="flex items-center justify-between">
+                                    <label for="tGunAttributes" class="text-sm text-gray-300">Gun Attributes (Skins) ON</label>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="tGunAttributes" name="tGunAttributes" checked>
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <button type="submit" class="w-full action-btn mt-6">
+                                LAUNCH LIGA TOURNAMENT
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            `;
+        };
+
+        const getProfileView = () => {
+            const pendingTx = transactions.filter(t => t.userId === userId && t.status === 'Pending').sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+            const completedTx = transactions.filter(t => t.userId === userId && t.status !== 'Pending').sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+
+            return `
+                <div class="p-5 space-y-6">
+                    <h3 class="text-3xl font-bold text-center text-red-500 mb-6 uppercase tracking-wider">My Wallet & Points</h3>
+
+                    <!-- Stats Overview -->
+                    <div class="grid grid-cols-3 gap-4 text-center">
+                        <div class="bg-[#1a1a1f] p-4 rounded-xl border-b-4 border-green-500 shadow-md">
+                            <p class="text-sm text-gray-400 uppercase">Current Points</p>
+                            <p class="text-3xl font-extrabold text-green-400">${userProfile.points || 0}</p>
+                        </div>
+                        <div class="bg-[#1a1a1f] p-4 rounded-xl border-b-4 border-yellow-500 shadow-md">
+                            <p class="text-sm text-gray-400 uppercase">Total Deposited</p>
+                            <p class="text-xl font-bold text-yellow-400">${userProfile.total_deposited || 0}</p>
+                        </div>
+                        <div class="bg-[#1a1a1f] p-4 rounded-xl border-b-4 border-red-500 shadow-md">
+                            <p class="text-sm text-gray-400 uppercase">Total Withdrawn</p>
+                            <p class="text-xl font-bold text-red-400">${userProfile.total_withdrawn || 0}</p>
+                        </div>
+                    </div>
+
+                    <!-- Deposit Section -->
+                    <div class="bg-gray-800 p-5 rounded-xl shadow-lg border-l-4 border-red-500">
+                        <h4 class="text-xl font-semibold text-white mb-3 flex items-center">
+                            <svg class="w-6 h-6 mr-2 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c1.657 0 3 .895 3 2s-1.343 2-3 2m0 0V4m0 8c1.657 0 3 .895 3 2s-1.343 2-3 2m0 0v4m-5-5a2 2 0 114 0 2 2 0 01-4 0zM12 11a2 2 0 114 0 2 2 0 01-4 0zM7 11a2 2 0 114 0 2 2 0 01-4 0z"/></svg>
+                            DEPOSIT POINTS (1:1 NPR)
+                        </h4>
+                        <p class="text-xs text-gray-400 mb-4">Transfer to **eSewa ID: ${ESEWA_DEPOSIT_ID}** and upload proof.</p>
+                        <form onsubmit="event.preventDefault(); window.handleDeposit(event.target);" class="space-y-4">
+                            <input type="number" name="depositAmount" required min="10" placeholder="Amount in Points (Min 10)" class="w-full p-3 app-input rounded-lg">
+                            <input type="file" name="depositScreenshot" accept="image/*" required class="w-full p-3 app-input rounded-lg file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-red-50 file:text-red-600 hover:file:bg-red-100">
+                            <button type="submit" class="w-full secondary-btn bg-green-600 hover:bg-green-700">
+                                REQUEST DEPOSIT
+                            </button>
+                        </form>
+                    </div>
+
+                    <!-- Withdrawal Section -->
+                    <div class="bg-gray-800 p-5 rounded-xl shadow-lg border-l-4 border-green-500">
+                        <h4 class="text-xl font-semibold text-white mb-3 flex items-center">
+                            <svg class="w-6 h-6 mr-2 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m0 0l.5-.5m-1 1l-.5-.5m0 0a2 2 0 012-2h4a2 2 0 012 2v4a2 2 0 01-2 2h-4a2 2 0 01-2-2v-4a2 2 0 012-2h4m2 0a2 2 0 002-2V9a2 2 0 00-2-2h-3"/></svg>
+                            WITHDRAW NPR (MIN 100)
+                        </h4>
+                        <form onsubmit="event.preventDefault(); window.handleWithdrawal(event.target);" class="space-y-4">
+                            <input type="number" name="withdrawAmount" required min="100" placeholder="Amount in Points (Max ${userProfile.points})" max="${userProfile.points}" class="w-full p-3 app-input rounded-lg">
+                            <input type="text" name="esewaId" required placeholder="Your eSewa Mobile Number" class="w-full p-3 app-input rounded-lg">
+                            <button type="submit" class="w-full action-btn">
+                                REQUEST WITHDRAWAL
+                            </button>
+                        </form>
+                    </div>
+
+                    <!-- Transactions History -->
+                    <h4 class="text-xl font-semibold border-b border-gray-700 pb-2 mt-6 text-gray-300">Recent Transactions</h4>
+                    <div class="space-y-3 max-h-60 overflow-y-auto">
+                        ${[...pendingTx, ...completedTx].length > 0 ? [...pendingTx, ...completedTx].map(t => `
+                            <div class="bg-gray-900 p-3 rounded-xl flex justify-between items-center border-l-4 ${t.status === 'Approved' ? 'border-green-500' : t.status === 'Pending' ? 'border-yellow-500' : 'border-gray-500'}">
+                                <div>
+                                    <p class="font-bold text-lg ${t.type === 'deposit' ? 'text-green-400' : 'text-red-400'}">${t.type.toUpperCase()}</p>
+                                    <p class="text-xs text-gray-400">${t.txId} | Amount: ${t.amount} Pts</p>
+                                </div>
+                                <span class="text-sm font-semibold uppercase ${t.status === 'Approved' ? 'text-green-500' : t.status === 'Pending' ? 'text-yellow-500' : 'text-gray-500'}">${t.status}</span>
+                            </div>
+                        `).join('') : '<p class="text-center text-gray-500 text-sm py-4 bg-gray-900 rounded-xl">No transactions yet.</p>'}
+                    </div>
+                </div>
+            `;
+        };
+
+        const getMyTournamentsView = () => {
+            const userTournaments = tournaments.filter(t => t.creatorId === userId).sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+            const joinedTournaments = tournaments.filter(t => t.joiners?.some(j => j.userId === userId) && t.creatorId !== userId).sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+
+            const renderTournamentDetails = (t) => {
+                const isCreator = t.creatorId === userId;
+                const isScheduled = t.status === 'Scheduled' || t.status.startsWith('Completed');
+                const isCompleted = t.status.startsWith('Completed');
+                const userJoinerStatus = t.joiners.find(j => j.userId === userId)?.status;
+
+                return `
+                    <div class="bg-gray-900 p-5 rounded-2xl shadow-xl border-t-4 ${isCreator ? 'border-yellow-500' : 'border-red-500'}">
+                        <h4 class="text-xl font-extrabold ${isCreator ? 'text-yellow-400' : 'text-red-500'}">${t.name} ${isCreator ? '(HOST)' : ''}</h4>
+                        <p class="text-xs text-gray-400 mb-2">
+                            MODE: <span class="font-semibold text-white">${t.mode} (${t.size})</span> | STATUS: ${t.status}
+                        </p>
+                        <p class="text-sm text-gray-300">SCHEDULE: <span class="font-bold">${t.schedule}</span></p>
+                        
+                        <!-- Room Details (Custom ID/Pass) -->
+                        ${isScheduled ? `
+                            <div class="mt-4 p-3 bg-red-900/50 rounded-lg border-l-4 border-red-500 ${t.status === 'Scheduled' ? 'animate-pulse-once' : ''}">
+                                <h5 class="text-sm font-extrabold text-white mb-1 uppercase">ROOM DETAILS LIVE!</h5>
+                                <div class="grid grid-cols-2 gap-2 text-center">
+                                    <div class="bg-gray-700 p-1 rounded"><p class="text-xs text-gray-400">ID</p><p class="text-lg font-extrabold text-white">${t.room?.id || 'N/A'}</p></div>
+                                    <div class="bg-gray-700 p-1 rounded"><p class="text-xs text-gray-400">PASS</p><p class="text-lg font-extrabold text-white">${t.room?.pass || 'N/A'}</p></div>
+                                </div>
+                            </div>
+                        ` : `
+                            <div class="mt-4 p-3 bg-gray-800 rounded-lg">
+                                <p class="text-sm text-yellow-500 font-bold">Room details will be available here when scheduled.</p>
+                            </div>
+                        `}
+                        
+                        <!-- Creator Controls -->
+                        ${isCreator && !isCompleted ? `
+                            <div class="mt-4 space-y-3 pt-3 border-t border-gray-800">
+                                <h5 class="font-bold text-white uppercase text-sm">Host Panel: Setup Room</h5>
+                                <form onsubmit="event.preventDefault(); window.updateTournamentRoom('${t.id}', event.target);" class="space-y-2">
+                                    <input type="text" name="roomId" required placeholder="Custom Room ID" value="${t.room?.id || ''}" class="w-full p-2 app-input rounded-lg text-sm">
+                                    <input type="text" name="roomPass" required placeholder="Custom Room Password" value="${t.room?.pass || ''}" class="w-full p-2 app-input rounded-lg text-sm">
+                                    <input type="text" name="schedule" required placeholder="Schedule Date/Time (e.g., Today, 8:00 PM NST)" value="${t.schedule || 'Today, 8:00 PM NST'}" class="w-full p-2 app-input rounded-lg text-sm">
+                                    <button type="submit" class="w-full secondary-btn bg-blue-600 hover:bg-blue-700">
+                                        SET ROOM & SCHEDULE
+                                    </button>
+                                </form>
+                            </div>
+                        ` : ''}
+
+                        <!-- Participant Result Submission -->
+                        ${!isCreator && isScheduled && userJoinerStatus?.includes('joined') && !isCompleted ? `
+                            <div class="mt-4 space-y-3 pt-3 border-t border-gray-800">
+                                <h5 class="font-bold text-white uppercase text-sm">Submit Match Result</h5>
+                                <form onsubmit="event.preventDefault(); window.submitTournamentResult('${t.id}', event.target);" class="space-y-3">
+                                    <select name="winnerStatus" required class="w-full p-2 app-input rounded-lg text-sm">
+                                        <option value="loss">I Lost/Team Eliminated</option>
+                                        <option value="win">I Won/Team is the last standing</option>
+                                    </select>
+                                    <div class="flex items-center space-x-2">
+                                        <input type="checkbox" id="fairPlay-${t.id}" name="fairPlay" class="rounded text-red-600 bg-gray-900 border-gray-700 focus:ring-red-500">
+                                        <label for="fairPlay-${t.id}" class="text-sm text-gray-400">I confirm the match was played fairly.</label>
+                                    </div>
+                                    <button type="submit" class="w-full action-btn">
+                                        CLAIM RESULT
+                                    </button>
+                                </form>
+                            </div>
+                        ` : isCompleted ? `
+                            <p class="mt-3 text-sm font-semibold text-green-400 pt-3 border-t border-gray-800">Result Submitted - Awaiting Admin Payout.</p>
+                        ` : ''}
+
+                    </div>
+                `;
+            };
+
+
+            return `
+                <div class="p-5 space-y-6">
+                    <h3 class="text-3xl font-bold text-center text-red-500 mb-6 uppercase tracking-wider">My LIGA Activity</h3>
+
+                    <h4 class="text-xl font-extrabold border-b border-gray-700 pb-2 text-yellow-400">HOSTED (${userTournaments.length})</h4>
+                    <div class="space-y-4">
+                        ${userTournaments.length > 0 ? userTournaments.map(renderTournamentDetails).join('') : '<p class="text-center text-gray-500 text-sm py-4 bg-gray-900 rounded-xl">You have not hosted any tournaments yet.</p>'}
+                    </div>
+
+                    <h4 class="text-xl font-extrabold border-b border-gray-700 pb-2 text-red-400">JOINED (${joinedTournaments.length})</h4>
+                    <div class="space-y-4">
+                        ${joinedTournaments.length > 0 ? joinedTournaments.map(renderTournamentDetails).join('') : '<p class="text-center text-gray-500 text-sm py-4 bg-gray-900 rounded-xl">You have not joined any tournaments yet. Check the Home tab!</p>'}
+                    </div>
+                </div>
+            `;
+        };
+        
+        const getPlayerStatsView = () => {
+             // Convert the object of stats into an array and sort by points descending
+            const rankedPlayers = Object.values(adminUserStats)
+                .filter(u => u.username && u.username !== 'N/A') // Only show users who set a username
+                .sort((a, b) => (b.points || 0) - (a.points || 0));
+
+            return `
+                <div class="p-5 space-y-6">
+                    <h3 class="text-3xl font-bold text-center text-green-400 mb-6 uppercase tracking-wider">PLAYER STATISTICS</h3>
+                    <p class="text-sm text-center text-gray-400">Global Leaderboard (Ranked by Current Points)</p>
+
+                    <div class="bg-gray-800 p-4 rounded-xl shadow-lg">
+                        <div class="grid grid-cols-5 text-xs font-bold uppercase text-gray-400 pb-2 border-b border-gray-700">
+                            <span class="col-span-2">Player</span>
+                            <span class="text-center">Pts</span>
+                            <span class="text-center">Deposited</span>
+                            <span class="text-center">Withdrawn</span>
+                        </div>
+                        <div class="space-y-2 pt-2">
+                            ${rankedPlayers.length > 0 ? rankedPlayers.map((u, index) => `
+                                <div class="grid grid-cols-5 items-center p-2 rounded-lg ${index < 3 ? 'bg-yellow-900/40 border border-yellow-500' : 'bg-gray-900/40'}">
+                                    <div class="col-span-2 flex items-center">
+                                        <span class="font-extrabold text-lg mr-2 ${index === 0 ? 'text-yellow-400' : index === 1 ? 'text-gray-300' : index === 2 ? 'text-red-500' : 'text-gray-500'}">${index + 1}.</span>
+                                        <span class="text-white font-semibold truncate">${u.username || u.id.substring(0, 8) + '...'}</span>
+                                    </div>
+                                    <span class="text-center font-bold ${u.points > 0 ? 'text-green-400' : 'text-gray-400'}">${u.points || 0}</span>
+                                    <span class="text-center text-sm text-yellow-400">${u.total_deposited || 0}</span>
+                                    <span class="text-center text-sm text-red-400">${u.total_withdrawn || 0}</span>
+                                </div>
+                            `).join('') : '<div class="text-center py-6 text-gray-500">No player data available.</div>'}
+                        </div>
+                    </div>
+                    <p class="text-xs text-gray-500 text-center pt-4">Data is real-time and updates upon transactions/tournaments.</p>
+                </div>
+            `;
+        }
+
+        const getLiveChatView = () => {
+            const isChatActive = db && userProfile.username;
+            
+            return `
+                <div class="flex flex-col h-full p-5 space-y-4">
+                    <h3 class="text-3xl font-bold text-center text-blue-400 uppercase tracking-wider">LIGA COMMS</h3>
+                    <p class="text-sm text-center text-gray-400">${isChatActive ? 'Global communication for all registered players.' : 'Chat disabled in DEMO mode or no username set.'}</p>
+                    
+                    <!-- Chat Messages Box -->
+                    <div id="chat-messages-box" class="flex-grow bg-gray-900 p-3 rounded-xl shadow-inner border border-gray-800 space-y-3 overflow-y-auto h-96">
+                        ${chatMessages.length > 0 ? chatMessages.map(msg => {
+                            const isMe = msg.userId === userId;
+                            const time = msg.createdAt ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '...';
+                            
+                            return `
+                                <div class="flex ${isMe ? 'justify-end' : 'justify-start'}">
+                                    <div class="max-w-[80%] p-3 rounded-xl shadow-md ${isMe ? 'bg-red-600 text-white rounded-br-none' : 'bg-gray-700 text-gray-200 rounded-tl-none'}">
+                                        <p class="text-xs font-extrabold ${isMe ? 'text-yellow-200' : 'text-blue-400'}">${msg.username || 'Anonymous'}</p>
+                                        <p class="text-sm mt-1">${msg.text}</p>
+                                        <p class="text-[10px] text-right mt-1 ${isMe ? 'text-red-300' : 'text-gray-400'}">${time}</p>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('') : '<div class="text-center py-10 text-gray-500">Start the conversation!</div>'}
+                    </div>
+
+                    <!-- Chat Input -->
+                    <form onsubmit="event.preventDefault(); window.sendChatMessage(event.target);" class="flex space-x-2 pb-2">
+                        <input type="text" name="messageInput" required minlength="1" maxlength="200" placeholder="${isChatActive ? 'Type your message...' : 'Register username to chat'}" class="flex-grow p-3 app-input rounded-xl" ${isChatActive ? '' : 'disabled'}>
+                        <button type="submit" class="secondary-btn bg-blue-600 hover:bg-blue-700 px-6 disabled:bg-gray-500" ${isChatActive ? '' : 'disabled'}>
+                            SEND
+                        </button>
+                    </form>
+                </div>
+            `;
+        }
+
+        // Admin View (Simplified for brevity, maintained core functionality)
+        const getAdminView = () => {
+             if (!isAdmin) return getHomeView();
+            
+            const pendingDeposits = transactions.filter(t => t.type === 'deposit' && t.status === 'Pending').sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+            const pendingWithdrawals = transactions.filter(t => t.type === 'withdrawal' && t.status === 'Pending').sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+            const completedTournaments = tournaments.filter(t => t.status === 'Completed - Reviewing Results').sort((a, b) => b.createdAt?.seconds - a.createdAt?.seconds);
+            
+            const userStatsArray = Object.values(adminUserStats).sort((a, b) => b.total_deposited - a.total_deposited);
+
+
+            return `
+                <div class="p-5 space-y-6">
+                    <h3 class="text-3xl font-bold text-center text-yellow-400 mb-6 uppercase tracking-wider">LIGA COMMAND CENTER</h3>
+                    <p class="text-xs text-center text-gray-500">Admin Mode Active | User ID: ${userId}</p>
+                    
+                    <!-- User Financial Overview -->
+                    <h4 class="text-xl font-semibold border-b border-blue-700 pb-2 mt-8 text-blue-400">USER FINANCIALS (${userStatsArray.length})</h4>
+                    <div class="space-y-3 max-h-96 overflow-y-auto bg-gray-900 p-3 rounded-xl shadow-inner">
+                        ${userStatsArray.length > 0 ? userStatsArray.map(u => `
+                            <div class="bg-gray-800 p-3 rounded-lg border-l-4 border-blue-500">
+                                <p class="font-bold text-lg text-white">${u.username || 'N/A'}</p>
+                                <p class="text-xs text-gray-400">ID: ${u.id.substring(0, 10)}...</p>
+                                <div class="grid grid-cols-3 gap-2 mt-2 text-sm text-center">
+                                    <div class="p-1 rounded bg-gray-700">Pts: <span class="text-green-400 font-bold">${u.points}</span></div>
+                                    <div class="p-1 rounded bg-gray-700">Dep: <span class="text-yellow-400 font-bold">${u.total_deposited}</span></div>
+                                    <div class="p-1 rounded bg-gray-700">Wit: <span class="text-red-400 font-bold">${u.total_withdrawn}</span></div>
+                                </div>
+                            </div>
+                        `).join('') : '<div class="text-center py-4 text-gray-500">No user data available.</div>'}
+                    </div>
+                    
+
+                    <!-- Tournament Result Review -->
+                    <h4 class="text-xl font-semibold border-b border-red-700 pb-2 mt-8 text-red-400">PENDING RESULTS (${completedTournaments.length})</h4>
+                    <div class="space-y-4">
+                        ${completedTournaments.length > 0 ? completedTournaments.map(t => {
+                            return `
+                                <div class="bg-gray-900 p-4 rounded-xl shadow-xl border-l-4 border-red-500 space-y-2">
+                                    <p class="font-bold text-white">${t.name} (${t.mode} - ${t.size})</p>
+                                    <p class="text-sm text-red-400">PRIZE: ${t.prizePool} NPR | ${t.participants} Players</p>
+                                    <p class="text-xs text-yellow-400">Winner Claim: ${t.results?.winnerId ? (t.joiners.find(j => j.userId === t.results.winnerId)?.username || 'N/A') : 'NO CLAIM'}</p>
+                                    
+                                    <div class="flex space-x-2 mt-3 pt-2 border-t border-gray-800">
+                                        <button onclick="showMessage('success', 'Admin: Payout logic needs to be implemented. Distribute prize manually and mark as paid.');" class="flex-1 secondary-btn bg-green-600 hover:bg-green-700">
+                                            PAYOUT & CLOSE
+                                        </button>
+                                        <button onclick="showMessage('error', 'Admin: Resolution needed. Contact users via Messenger.');" class="flex-1 secondary-btn bg-yellow-600 hover:bg-yellow-700">
+                                            DISPUTE
+                                        </button>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('') : '<div class="text-center py-4 text-gray-500">No tournament results pending review.</div>'}
+                    </div>
+
+
+                    <!-- Pending Deposits -->
+                    <h4 class="text-xl font-semibold border-b border-yellow-700 pb-2 text-yellow-400">PENDING DEPOSITS (${pendingDeposits.length})</h4>
+                    <div class="space-y-4">
+                        ${pendingDeposits.length > 0 ? pendingDeposits.map(t => `
+                            <div class="bg-gray-900 p-4 rounded-xl shadow-xl border-l-4 border-yellow-500 space-y-2">
+                                <p class="font-bold text-white">${t.username || t.userId.substring(0, 8)}...</p>
+                                <p class="text-sm text-yellow-400">AMOUNT: **${t.amount} Pts** | eSewa: **${t.esewaId}**</p>
+                                <a href="data:image/png;base64,${t.proof}" target="_blank" class="text-xs text-blue-400 hover:text-blue-500 underline block mt-2">View Payment Proof</a>
+                                <div class="flex space-x-2 mt-3">
+                                    <button onclick="approveDeposit('${t.id}', '${t.userId}', ${t.amount})" class="flex-1 secondary-btn bg-green-600 hover:bg-green-700">
+                                        APPROVE
+                                    </button>
+                                    <button onclick="rejectDeposit('${t.id}')" class="flex-1 secondary-btn bg-red-600 hover:bg-red-700">
+                                        REJECT
+                                    </button>
+                                </div>
+                            </div>
+                        `).join('') : '<div class="text-center py-4 text-gray-500">No pending deposit requests.</div>'}
+                    </div>
+
+                    <!-- Pending Withdrawals -->
+                    <h4 class="text-xl font-semibold border-b border-red-700 pb-2 mt-8 text-red-400">PENDING WITHDRAWALS (${pendingWithdrawals.length})</h4>
+                    <div class="space-y-4">
+                        ${pendingWithdrawals.length > 0 ? pendingWithdrawals.map(t => {
+                            const user = adminUserStats[t.userId] || { points: 'N/A' };
+                            return `
+                                <div class="bg-gray-900 p-4 rounded-xl shadow-xl border-l-4 border-red-500 space-y-2">
+                                    <p class="font-bold text-white">${t.username || t.userId.substring(0, 8)}...</p>
+                                    <p class="text-sm text-red-400">WITHDRAW: **${t.amount} Pts** | Target eSewa: **${t.esewaId}**</p>
+                                    <p class="text-xs text-gray-500">Balance: ${user.points} Pts</p>
+                                    <div class="flex space-x-2 mt-3">
+                                        <button onclick="approveWithdrawal('${t.id}', '${t.userId}', ${t.amount})" class="flex-1 secondary-btn bg-green-600 hover:bg-green-700">
+                                            APPROVE & SEND
+                                        </button>
+                                        <button onclick="rejectWithdrawal('${t.id}', '${t.userId}', ${t.amount})" class="flex-1 secondary-btn bg-yellow-600 hover:bg-yellow-700">
+                                            REJECT & REFUND
+                                        </button>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('') : '<div class="text-center py-4 text-gray-500">No pending withdrawal requests.</div>'}
+                    </div>
+                </div>
+            `;
+        };
+
+
+        const renderApp = () => {
+            const content = document.getElementById('content');
+            const navFooter = document.getElementById('nav-footer');
+            const header = document.getElementById('app-header');
+
+            let mainContent = '';
+
+            switch (currentView) {
+                case 'loading':
+                    mainContent = '<div class="text-center py-20"><div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-red-500 mx-auto"></div><p class="mt-6 text-xl text-gray-400 font-semibold">Loading Bachuu LIGA...</p></div>';
+                    navFooter.classList.add('hidden');
+                    header.innerHTML = `<div class="text-center p-4 text-2xl font-bold text-red-500">BACHUU TOURNA</div>`;
+                    break;
+                case 'register_username':
+                    mainContent = getRegisterUsernameView();
+                    navFooter.classList.add('hidden');
+                    header.innerHTML = `<div class="text-center p-4 text-2xl font-bold text-red-500">BACHUU LIGA</div>`;
+                    break;
+                case 'home':
+                    mainContent = getHomeView();
+                    navFooter.classList.remove('hidden');
+                    header.innerHTML = `
+                        <div class="p-4 flex justify-between items-center bg-[#1a1a1f] shadow-md border-b border-gray-700">
+                            <h1 class="text-2xl font-extrabold text-red-500 tracking-widest">LIGA</h1>
+                            <div class="text-right">
+                                <p class="text-sm font-semibold text-white">${userProfile.username || 'User'}</p>
+                                <p class="text-xs text-green-400 font-bold">${userProfile.points || 0} Pts</p>
+                            </div>
+                        </div>
+                    `;
+                    break;
+                case 'create_t':
+                    mainContent = getCreateTournamentView();
+                    navFooter.classList.remove('hidden');
+                    header.innerHTML = `
+                        <div class="p-4 flex justify-between items-center bg-[#1a1a1f] shadow-md border-b border-gray-700">
+                            <h1 class="text-2xl font-extrabold text-red-500 tracking-widest">HOST</h1>
+                            <button onclick="setView('home')" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-1 px-3 text-sm rounded transition">Back</button>
+                        </div>
+                    `;
+                    break;
+                case 'profile':
+                    mainContent = getProfileView();
+                    navFooter.classList.remove('hidden');
+                    header.innerHTML = `
+                        <div class="p-4 flex justify-between items-center bg-[#1a1a1f] shadow-md border-b border-gray-700">
+                            <h1 class="text-2xl font-extrabold text-red-500 tracking-widest">WALLET</h1>
+                            <button onclick="setView('home')" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-1 px-3 text-sm rounded transition">Back</button>
+                        </div>
+                    `;
+                    break;
+                case 'my_tournaments':
+                    mainContent = getMyTournamentsView();
+                    navFooter.classList.remove('hidden');
+                    header.innerHTML = `
+                        <div class="p-4 flex justify-between items-center bg-[#1a1a1f] shadow-md border-b border-gray-700">
+                            <h1 class="text-2xl font-extrabold text-red-500 tracking-widest">MY LIGA</h1>
+                            <button onclick="setView('home')" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-1 px-3 text-sm rounded transition">Back</button>
+                        </div>
+                    `;
+                    break;
+                case 'player_stats':
+                    mainContent = getPlayerStatsView();
+                    navFooter.classList.remove('hidden');
+                    header.innerHTML = `
+                        <div class="p-4 flex justify-between items-center bg-[#1a1a1f] shadow-md border-b border-gray-700">
+                            <h1 class="text-2xl font-extrabold text-green-400 tracking-widest">STATS</h1>
+                            <button onclick="setView('home')" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-1 px-3 text-sm rounded transition">Back</button>
+                        </div>
+                    `;
+                    break;
+                case 'live_chat':
+                    mainContent = getLiveChatView();
+                    navFooter.classList.remove('hidden');
+                    header.innerHTML = `
+                        <div class="p-4 flex justify-between items-center bg-[#1a1a1f] shadow-md border-b border-gray-700">
+                            <h1 class="text-2xl font-extrabold text-blue-400 tracking-widest">CHAT</h1>
+                            <button onclick="setView('home')" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-1 px-3 text-sm rounded transition">Back</button>
+                        </div>
+                    `;
+                    break;
+                case 'admin':
+                    if (isAdmin) {
+                        mainContent = getAdminView();
+                        navFooter.classList.add('hidden'); 
+                        header.innerHTML = `
+                            <div class="p-4 flex justify-between items-center bg-[#1a1a1f] shadow-md border-b border-red-500">
+                                <h1 class="text-2xl font-extrabold text-yellow-400 tracking-widest">ADMIN</h1>
+                                <button onclick="setView('home'); isAdmin=false;" class="bg-red-700 hover:bg-red-800 text-white font-bold py-1 px-3 text-sm rounded transition">
+                                    LOGOUT
+                                </button>
+                            </div>
+                        `;
+                    } else {
+                        mainContent = getHomeView();
+                        navFooter.classList.remove('hidden');
+                    }
+                    break;
+                default:
+                    mainContent = '<div class="text-center py-16 text-red-400">View Not Found.</div>';
+                    navFooter.classList.remove('hidden');
+            }
+
+            content.innerHTML = mainContent;
+            
+            // Highlight active view in footer
+            document.querySelectorAll('#nav-footer button').forEach(btn => {
+                btn.classList.remove('text-red-500', 'border-red-500', 'font-extrabold');
+                btn.classList.add('text-gray-400', 'border-transparent', 'font-semibold');
+            });
+            const activeBtn = document.querySelector(`#nav-footer button[onclick^="setView('${currentView}')"]`);
+            if (activeBtn) {
+                activeBtn.classList.add('text-red-500', 'border-red-500', 'font-extrabold');
+                activeBtn.classList.remove('text-gray-400', 'font-semibold');
+            }
+            
+            if (currentView === 'create_t') {
+                window.updateTournamentSizes();
+            }
+        };
+
+        // Initialize the app
+        window.onload = initializeFirebase;
+    </script>
+</head>
+<body class="min-h-screen">
+    <!-- Global Message Display -->
+    <div id="app-message" class="hidden"></div>
+    
+    <!-- Persistent Firebase Error Banner (Visible only on connection failure - DEMO MODE) -->
+    <div id="firebase-error-banner" class="hidden fixed top-0 w-full p-2 text-center text-sm font-bold bg-yellow-600 text-white z-50">
+        <!-- Content set by showPersistentError -->
+    </div>
+
+    <div class="main-container min-h-screen relative flex flex-col">
+        <!-- Header -->
+        <header id="app-header" class="bg-[#1a1a1f] sticky top-0 z-10 shadow-lg border-b border-gray-800">
+            <!-- Content filled by JavaScript -->
+        </header>
+
+        <!-- Main Content Area -->
+        <main id="content" class="scrollable-content flex-grow">
+            <!-- Content filled by JavaScript (initial loading state) -->
+        </main>
+
+        <!-- Footer Navigation -->
+        <footer id="nav-footer" class="bg-[#1a1a1f] sticky bottom-0 border-t border-gray-800 shadow-2xl hidden">
+            <div class="flex justify-around p-2">
+                <button onclick="setView('home')" class="flex flex-col items-center p-2 text-sm text-red-500 border-b-2 border-red-500 font-extrabold">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+                    HOME
+                </button>
+                 <button onclick="setView('my_tournaments')" class="flex flex-col items-center p-2 text-sm text-gray-400 border-b-2 border-transparent font-semibold">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                    MY LIGA
+                </button>
+                <button onclick="setView('player_stats')" class="flex flex-col items-center p-2 text-sm text-gray-400 border-b-2 border-transparent font-semibold">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l4 2V19l-4 2m0-10l4 2m-4-2l-4-2m-4-2h8m-8 4h8m-8 4h8m-8 4h8"/></svg>
+                    STATS
+                </button>
+                <button onclick="setView('live_chat')" class="flex flex-col items-center p-2 text-sm text-gray-400 border-b-2 border-transparent font-semibold">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 4v-4z"/></svg>
+                    CHAT
+                </button>
+                <button onclick="setView('profile')" class="flex flex-col items-center p-2 text-sm text-gray-400 border-b-2 border-transparent font-semibold">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m0 0l.5-.5m-1 1l-.5-.5m0 0a2 2 0 012-2h4a2 2 0 012 2v4a2 2 0 01-2 2h-4a2 2 0 01-2-2v-4a2 2 0 012-2h4m2 0a2 2 0 002-2V9a2 2 0 00-2-2h-3"/></svg>
+                    WALLET
+                </button>
+                <button onclick="setView('admin')" class="flex flex-col items-center p-2 text-sm text-gray-400 border-b-2 border-transparent font-semibold">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.192-2.058-.562-3.034z"/></svg>
+                    ADMIN
+                </button>
+            </div>
+        </footer>
+    </div>
+</body>
+</html>
